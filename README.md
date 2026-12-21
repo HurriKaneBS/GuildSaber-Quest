@@ -6,7 +6,7 @@ This repository contains the GuildSaber Quest port and the standalone PlaylistCo
 
 GuildSaber Quest is the GuildSaber mod for Quest. It is a standalone port of the GuildSaber PC mod for Beat Saber 1.40.8.
 
-The source is in `GuildSaber-0.8.0-beta-Quest-Port-1.40.8`.
+The source is in `GuildSaber`.
 
 Use `qpm s build` to build. Use `qpm s copy` and `qpm s qmod` in the same way.
 
