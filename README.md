@@ -26,3 +26,4 @@ Same goes for `qpm s copy` and `qpm s qmod`.
 * kaleb - version parsing library
 * [Lauriethefish](https://github.com/Lauriethefish), [danrouse](https://github.com/danrouse) and [Bobby Shmurner](https://github.com/BobbyShmurner) - [quest-mod-template](https://github.com/Lauriethefish/quest-mod-template)
 * [raftario](https://github.com/raftario) - [vscode-bsqm](https://github.com/raftario/vscode-bsqm) and [bmbf-mod-template](https://github.com/raftario/bmbf-mod-template)
+* Buffy (Freebuff coding agent) - maintenance, bug fixes and Quest port updates
