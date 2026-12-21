@@ -14,7 +14,7 @@ Use `qpm s build` to build. Use `qpm s copy` and `qpm s qmod` in the same way.
 
 PlaylistCore loads Beat Saber playlists on Quest and gives other mods an API to read and change them.
 
-The source is in `GS_PlaylistCore`.
+The source is in `PlaylistCore`.
 
 ## Credits
 
