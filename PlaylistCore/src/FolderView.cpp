@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "Main.hpp"
 #include "PlaylistCore.hpp"
@@ -245,6 +248,161 @@ namespace PlaylistCore::FolderView {
             return MakeFolderPack(std::string(CategoryPrefix) + guild + "/" + category.name, category.name, category.coverPath);
         }
 
+        // Builds one cover image from the covers of all categories in a guild.
+        UnityEngine::Sprite* GetMergedCategoryCoverSprite(GuildFolder const& guild) {
+            auto cacheKey = "allcover:" + guild.name;
+            auto found = folderCovers.find(cacheKey);
+            if (found != folderCovers.end())
+                return found->second;
+
+            std::vector<UnityEngine::Texture2D*> textures;
+            for (auto const& category : guild.categories) {
+                if (!std::filesystem::is_regular_file(category.coverPath))
+                    continue;
+                try {
+                    auto bytes = System::IO::File::ReadAllBytes(category.coverPath.string());
+                    auto texture = UnityEngine::Texture2D::New_ctor(0, 0, UnityEngine::TextureFormat::RGBA32, false, false);
+                    if (!UnityEngine::ImageConversion::LoadImage(texture, bytes)) {
+                        UnityEngine::Object::Destroy(texture);
+                        continue;
+                    }
+                    textures.push_back(texture);
+                } catch (std::exception const& exc) {
+                    LOG_ERROR("Error loading category cover {}: {}", category.coverPath.string(), exc.what());
+                }
+            }
+            if (textures.empty()) {
+                folderCovers[cacheKey] = nullptr;
+                return nullptr;
+            }
+
+            constexpr int size = 256;
+            const int count = (int) textures.size();
+
+            auto merged = UnityEngine::Texture2D::New_ctor(size, size, UnityEngine::TextureFormat::RGBA32, false, false);
+            ArrayW<UnityEngine::Color> pixels(size * size);
+            for (int i = 0; i < size * size; i++)
+                pixels[i] = UnityEngine::Color(0.0f, 0.0f, 0.0f, 1.0f);
+
+            struct SourceTexture {
+                UnityEngine::Texture2D* texture;
+                int width;
+                int height;
+                ArrayW<UnityEngine::Color> pixels;
+            };
+            std::vector<SourceTexture> sources;
+            for (auto* texture : textures) {
+                const int w = texture->get_width();
+                const int h = texture->get_height();
+                if (w <= 0 || h <= 0)
+                    continue;
+                sources.push_back({ texture, w, h, texture->GetPixels() });
+            }
+            if (sources.empty()) {
+                UnityEngine::Object::Destroy(merged);
+                for (auto* texture : textures)
+                    UnityEngine::Object::Destroy(texture);
+                folderCovers[cacheKey] = nullptr;
+                return nullptr;
+            }
+
+            // Cut the category covers into equal pie slices around the center.
+            const double sliceSize = 2.0 * 3.14159265358979323846 / (double) sources.size();
+            const double pi = 3.14159265358979323846;
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    const double dx = ((double) x + 0.5) / size * 2.0 - 1.0;
+                    const double dy = ((double) y + 0.5) / size * 2.0 - 1.0;
+                    double angle = std::atan2(dy, dx) + pi;
+                    int slice = (int) (angle / sliceSize);
+                    if (slice >= (int) sources.size())
+                        slice = (int) sources.size() - 1;
+                    if (slice < 0)
+                        slice = 0;
+                    auto const& source = sources[slice];
+                    int sx = (int) ((double) x * source.width / size);
+                    int sy = (int) ((double) y * source.height / size);
+                    if (sx >= source.width)
+                        sx = source.width - 1;
+                    if (sy >= source.height)
+                        sy = source.height - 1;
+                    pixels[y * size + x] = source.pixels[sy * source.width + sx];
+                }
+            }
+
+            merged->SetPixels(pixels);
+            merged->Apply();
+            for (auto* texture : textures)
+                UnityEngine::Object::Destroy(texture);
+
+            auto sprite = UnityEngine::Sprite::Create(
+                merged,
+                UnityEngine::Rect(0, 0, size, size),
+                {0.5f, 0.5f},
+                1024,
+                1,
+                UnityEngine::SpriteMeshType::FullRect,
+                {0, 0, 0, 0},
+                false
+            );
+            CacheSprite(sprite, cacheKey);
+            folderCovers[cacheKey] = sprite;
+            return sprite;
+        }
+
+        BeatmapLevelPack* MakeAllCategoryPack(GuildFolder const& guild) {
+            UnityEngine::Sprite* cover = GetMergedCategoryCoverSprite(guild);
+            if (!cover)
+                cover = GetDefaultCoverImage();
+            return CustomLevelPack::New(std::string(CategoryPrefix) + guild.name + "/All", "All", cover);
+        }
+
+        // Builds one playlist for a level by combining the songs of every category playlist with that level number.
+        // It is created fresh every time because these packs are not added to the game's pack repository and can be garbage collected.
+        CustomLevelPack* GetMergedLevelPack(std::string const& guild, int levelOrder, std::vector<Playlist*> const& playlists) {
+            if (playlists.empty() || !playlists.front() || !playlists.front()->playlistCS)
+                return nullptr;
+
+            std::vector<BeatmapLevel*> levels;
+            std::unordered_set<BeatmapLevel*> seen;
+            for (auto* playlist : playlists) {
+                if (!playlist || !playlist->playlistCS)
+                    continue;
+                ArrayW<BeatmapLevel*> playlistLevels(playlist->playlistCS->_beatmapLevels);
+                if (!playlistLevels)
+                    continue;
+                for (auto* level : playlistLevels) {
+                    if (!level)
+                        continue;
+                    if (seen.insert(level).second)
+                        levels.push_back(level);
+                }
+            }
+
+            // Replace the category name in the playlist name with "All" since it combines every category.
+            std::string name = playlists.front()->name;
+            std::string guildName, categoryName;
+            if (GetPlaylistLocation(playlists.front(), guildName, categoryName) && !categoryName.empty()) {
+                auto pos = name.find(categoryName);
+                if (pos != std::string::npos)
+                    name.replace(pos, categoryName.size(), "All");
+                else if (name != "All")
+                    name = "All - " + name;
+            }
+            UnityEngine::Sprite* cover = playlists.front()->playlistCS->coverImage;
+            if (!cover)
+                cover = GetDefaultCoverImage();
+            auto* pack = CustomLevelPack::New(
+                "custom_levelPack_PlaylistCoreMerged_" + guild + "/" + std::to_string(levelOrder),
+                name,
+                cover
+            );
+            if (!pack)
+                return nullptr;
+            pack->SetLevels(levels);
+            return pack;
+        }
+
         UnityEngine::Sprite* GetBackIconSprite() {
             if (auto cached = HasCachedSprite("backicon"))
                 return cached;
@@ -305,6 +463,8 @@ namespace PlaylistCore::FolderView {
                 if (guild.name != currentGuild)
                     continue;
                 validGuild = true;
+                if (currentCategory == "All")
+                    validCategory = true;
                 for (auto const& category : guild.categories) {
                     if (category.name == currentCategory) {
                         validCategory = true;
@@ -334,6 +494,8 @@ namespace PlaylistCore::FolderView {
             } else {
                 // Back is always the first cell at the top of the list.
                 out.push_back(MakeBackPack());
+                if (!foundGuild->categories.empty())
+                    out.push_back(MakeAllCategoryPack(*foundGuild));
                 for (auto const& category : foundGuild->categories)
                     out.push_back(MakeCategoryPack(currentGuild, category));
                 // Highlight the first category when one exists, but folder cells always respond to clicks.
@@ -354,7 +516,9 @@ namespace PlaylistCore::FolderView {
                 std::string guild, category;
                 if (!GetPlaylistLocation(playlist, guild, category))
                     continue;
-                if (guild != currentGuild || category != currentCategory)
+                if (guild != currentGuild)
+                    continue;
+                if (currentCategory != "All" && category != currentCategory)
                     continue;
                 categoryPlaylists.push_back(playlist);
             }
@@ -371,8 +535,45 @@ namespace PlaylistCore::FolderView {
                 }
                 return ToLower(std::filesystem::path(a->path).filename().string()) < ToLower(std::filesystem::path(b->path).filename().string());
             });
-            for (auto* playlist : categoryPlaylists)
-                out.push_back((CustomLevelPack*) playlist->playlistCS);
+            if (currentCategory == "All") {
+                // Merge the category playlists of each level into one playlist.
+                std::map<int, std::vector<Playlist*>> byLevel;
+                std::vector<Playlist*> unnumbered;
+                for (auto* playlist : categoryPlaylists) {
+                    auto order = GetLevelOrderFromFileName(playlist->path);
+                    if (order >= 0)
+                        byLevel[order].push_back(playlist);
+                    else
+                        unnumbered.push_back(playlist);
+                }
+                for (auto& pair : byLevel) {
+                    if (pair.second.size() == 1) {
+                        out.push_back((CustomLevelPack*) pair.second.front()->playlistCS);
+                        continue;
+                    }
+                    CustomLevelPack* merged = nullptr;
+                    try {
+                        merged = GetMergedLevelPack(currentGuild, pair.first, pair.second);
+                    } catch (std::exception const& exc) {
+                        LOG_ERROR("Failed to merge category playlists for level {}: {}", pair.first, exc.what());
+                    } catch (...) {
+                        LOG_ERROR("Failed to merge category playlists for level {}", pair.first);
+                    }
+                    if (merged) {
+                        out.push_back(merged);
+                    } else {
+                        // Fall back to the separate category playlists if merging fails.
+                        for (auto* playlist : pair.second)
+                            out.push_back((CustomLevelPack*) playlist->playlistCS);
+                    }
+                }
+                for (auto* playlist : unnumbered)
+                    out.push_back((CustomLevelPack*) playlist->playlistCS);
+            }
+            else {
+                for (auto* playlist : categoryPlaylists)
+                    out.push_back((CustomLevelPack*) playlist->playlistCS);
+            }
             outSelectedIndex = 0;
             return true;
         }
@@ -483,7 +684,19 @@ namespace PlaylistCore::FolderView {
         } else {
             return false;
         }
-        BuildCurrentList(out, outSelectedIndex);
+        try {
+            BuildCurrentList(out, outSelectedIndex);
+        } catch (std::exception const& exc) {
+            LOG_ERROR("Folder view: failed to open folder: {}", exc.what());
+            out.clear();
+            outSelectedIndex = 0;
+            return false;
+        } catch (...) {
+            LOG_ERROR("Folder view: failed to open folder");
+            out.clear();
+            outSelectedIndex = 0;
+            return false;
+        }
         return true;
     }
 
