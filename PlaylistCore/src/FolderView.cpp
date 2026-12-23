@@ -68,6 +68,22 @@ namespace PlaylistCore::FolderView {
             return name.empty() || name[0] == '.';
         }
 
+        // GuildSaber playlist file names start with the zero-padded level order (e.g. "001_...")
+        int GetLevelOrderFromFileName(std::filesystem::path const& path) {
+            auto name = path.filename().string();
+            if (name.empty() || !std::isdigit((unsigned char) name[0]))
+                return -1;
+            int value = 0;
+            for (char c : name) {
+                if (!std::isdigit((unsigned char) c))
+                    break;
+                if (value > 100000000)
+                    return -1;
+                value = value * 10 + (c - '0');
+            }
+            return value;
+        }
+
         bool IsPlaylistFile(std::filesystem::path const& path) {
             auto ext = ToLower(path.extension().string());
             return ext == ".bplist" || ext == ".json" || ext == ".blist";
@@ -329,6 +345,7 @@ namespace PlaylistCore::FolderView {
         if (mode == Mode::Category) {
             // Back comes first and is selected so no playlist is auto-selected and every playlist is unselected.
             out.push_back(MakeBackPack());
+            std::vector<Playlist*> categoryPlaylists;
             for (auto* playlist : GetLoadedPlaylists()) {
                 if (!playlist || !playlist->playlistCS)
                     continue;
@@ -339,8 +356,23 @@ namespace PlaylistCore::FolderView {
                     continue;
                 if (guild != currentGuild || category != currentCategory)
                     continue;
-                out.push_back((CustomLevelPack*) playlist->playlistCS);
+                categoryPlaylists.push_back(playlist);
             }
+            // Order GuildSaber playlists numerically by level instead of by playlist order config.
+            std::sort(categoryPlaylists.begin(), categoryPlaylists.end(), [](Playlist* a, Playlist* b) {
+                auto aOrder = GetLevelOrderFromFileName(a->path);
+                auto bOrder = GetLevelOrderFromFileName(b->path);
+                if (aOrder != bOrder) {
+                    if (aOrder < 0)
+                        return false;
+                    if (bOrder < 0)
+                        return true;
+                    return aOrder < bOrder;
+                }
+                return ToLower(std::filesystem::path(a->path).filename().string()) < ToLower(std::filesystem::path(b->path).filename().string());
+            });
+            for (auto* playlist : categoryPlaylists)
+                out.push_back((CustomLevelPack*) playlist->playlistCS);
             outSelectedIndex = 0;
             return true;
         }
